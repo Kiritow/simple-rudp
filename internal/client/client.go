@@ -96,6 +96,14 @@ func New(cfg Config) (*Client, error) {
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: cfg.Insecure}
+	// HTTP/1.1 only. HTTP/2 sends every request over one shared connection,
+	// and when that connection dies silently (the client's IP changes, a NAT
+	// or firewall drops its state) requests keep timing out on it instead of
+	// dialing a new one: the lease runs out and the client never gets a new
+	// session. HTTP/1.1 drops the connection of a request that times out, so
+	// a dead connection costs one request.
+	tr.Protocols = new(http.Protocols)
+	tr.Protocols.SetHTTP1(true)
 	return &Client{
 		cfg:  cfg,
 		key:  []byte(cfg.SecretKey),

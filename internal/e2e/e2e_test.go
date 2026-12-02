@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,6 +210,46 @@ func TestDeadlines(t *testing.T) {
 	active.expect(http.MethodPost, "heartbeat", nil, http.StatusNotFound)
 }
 
+// A control connection can die without either end noticing, e.g. when the
+// client's IP changes. Once the server drops the session, the client must
+// reconnect over a new connection instead of retrying on the dead one forever.
+func TestReconnectAfterControlConnectionDies(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		tls  bool
+	}{{name: "http"}, {name: "https", tls: true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs syncBuffer
+			cfg := server.Config{
+				SecretKey:      secret,
+				BindHost:       "127.0.0.1",
+				SessionTimeout: time.Second,
+				Logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			if tt.tls {
+				cfg.TLS = selfSigned(t)
+			}
+			serverURL, killConns := startBlackholeProxy(t, startServer(t, cfg))
+			echo := startEcho(t)
+			publicPort := freeUDPPort(t)
+			startClient(t, client.Config{
+				ServerURL: serverURL,
+				SecretKey: secret,
+				Insecure:  tt.tls,
+				Mappings:  []client.Mapping{{RemotePort: publicPort, LocalAddr: echo}},
+				Keepalive: 500 * time.Millisecond,
+				Logger:    discard,
+			})
+			public := dialUDP(t, net.JoinHostPort("127.0.0.1", strconv.Itoa(publicPort)))
+			roundTrip(t, public, "before")
+
+			killConns()
+			logs.waitFor(t, `reason="lease expired"`)
+			roundTripWithin(t, public, "after", 15*time.Second)
+		})
+	}
+}
+
 func TestClientRejectsWrongKey(t *testing.T) {
 	var logs syncBuffer
 	startClient(t, client.Config{
@@ -394,6 +435,62 @@ func startReverseProxy(t *testing.T, target, prefix string) string {
 	return ts.URL + prefix
 }
 
+// startBlackholeProxy forwards TCP connections to the server at target and
+// returns the URL that reaches it through the proxy. kill makes every
+// connection open at that moment swallow whatever is sent on it, without
+// closing it, like a connection whose path silently died; connections opened
+// afterwards work normally.
+func startBlackholeProxy(t *testing.T, target string) (proxyURL string, kill func()) {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := u.Host
+	var gen atomic.Int64
+	done := make(chan struct{})
+	t.Cleanup(func() { ln.Close(); close(done) })
+	go func() {
+		for {
+			down, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", upstream)
+			if err != nil {
+				down.Close()
+				continue
+			}
+			born := gen.Load()
+			pipe := func(dst, src net.Conn) {
+				defer dst.Close()
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := src.Read(buf)
+					if err != nil {
+						return
+					}
+					if gen.Load() != born {
+						<-done // dead: swallow everything until the test ends
+						return
+					}
+					if _, err := dst.Write(buf[:n]); err != nil {
+						return
+					}
+				}
+			}
+			go pipe(up, down)
+			go pipe(down, up)
+		}
+	}()
+	u.Host = ln.Addr().String()
+	return u.String(), func() { gen.Add(1) }
+}
+
 // startClient runs a client until stop is called or the test ends.
 func startClient(t *testing.T, cfg client.Config) (stop func()) {
 	t.Helper()
@@ -463,8 +560,14 @@ func dialUDP(t *testing.T, addr string) *net.UDPConn {
 // coming up) and returns the source address the local service saw.
 func roundTrip(t *testing.T, conn *net.UDPConn, msg string) string {
 	t.Helper()
+	return roundTripWithin(t, conn, msg, 5*time.Second)
+}
+
+// roundTripWithin is roundTrip, giving up after d.
+func roundTripWithin(t *testing.T, conn *net.UDPConn, msg string, d time.Duration) string {
+	t.Helper()
 	buf := make([]byte, protocol.MaxDatagram)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		if _, err := conn.Write([]byte(msg)); err != nil {
 			t.Fatalf("write: %v", err)
@@ -484,7 +587,7 @@ func roundTrip(t *testing.T, conn *net.UDPConn, msg string) string {
 			}
 		}
 	}
-	t.Fatalf("no echo for %.20q after 5s", msg)
+	t.Fatalf("no echo for %.20q after %s", msg, d)
 	return ""
 }
 
