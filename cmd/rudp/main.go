@@ -31,6 +31,7 @@ const usage = `usage:
   rudp server [-config file] [flags]   expose ports requested by clients
   rudp client [-config file] [flags]   forward server ports to local UDP services
   rudp keygen                          print a random secret key
+  rudp version                         print the version
 
 Run "rudp server -h" or "rudp client -h" for flags.
 Settings come from, in increasing order of precedence: defaults, the YAML
@@ -53,6 +54,8 @@ func main() {
 		err = runClient(ctx, args)
 	case "keygen":
 		fmt.Println(rand.Text()) // 130 random bits, base32
+	case "version", "-version", "--version":
+		fmt.Println(versionString())
 	case "-h", "-help", "--help", "help":
 		fmt.Print(usage)
 	default:

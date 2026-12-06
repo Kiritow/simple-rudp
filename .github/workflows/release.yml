@@ -32,6 +32,8 @@ jobs:
           go test ./...
 
       - name: Build
+        env:
+          VERSION: ${{ github.ref_name }}
         run: ./build.sh all
 
       - name: Checksums
