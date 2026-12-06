@@ -37,6 +37,8 @@ RUDP_SECRET=... ./rudp client -server http://example.com:7000 \
 
 `build.sh` builds static, stripped binaries into `dist/rudp-<os>-<arch>`. It also cross-compiles: `./build.sh linux/arm64` or `./build.sh all`.
 
+Prebuilt binaries for every tagged version are on the [Releases](https://github.com/Kiritow/simple-rudp/releases) page, with a `SHA256SUMS` file. To cut a release, push a tag: `git tag v0.0.1 && git push origin v0.0.1`. Tags with a suffix, such as `v0.1.0-rc1`, become prereleases.
+
 ### Config files
 
 Both subcommands read a YAML config file given with `-config`. Its keys are the flag names, with `-` written as `_`. See [`examples/server.yaml`](examples/server.yaml) and [`examples/client.yaml`](examples/client.yaml) for complete, commented examples.
